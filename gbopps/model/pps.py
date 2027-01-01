@@ -143,11 +143,18 @@ class PPS(nn.Module):
 
             for i in range(self.num_props):
                 num_props_i = i+1
-                mask_param = torch.sigmoid(self.fc_mask[mask][i](h[mask][:, -1])).view(bsz*num_props_i, 2)
-                mask_center = mask_param[:, 0]
-                mask_width = mask_param[:, 1]
-                # use one width
-                mask_width = mask_width[:bsz].unsqueeze(1).expand(bsz,num_props_i).contiguous().view(bsz*num_props_i)
+                mask_param = torch.sigmoid(
+                    self.fc_mask[mask][i](h[mask][:, -1])
+                ).reshape(bsz, num_props_i, 2)
+                
+                mask_center = mask_param[:, :, 0].reshape(-1)
+                
+                # Share one width within each proposal
+                mask_width = (
+                    mask_param[:, :1, 1]
+                    .expand(-1, num_props_i)
+                    .reshape(-1)
+                )
                 mask_centers[mask].append(mask_center)
                 mask_widths[mask].append(mask_width)
 
@@ -234,8 +241,12 @@ class PPS(nn.Module):
         frames_mask = frames_mask_ori[:, keep_idx]
 
         words_feat = torch.cat([words_feat_ori, torch.zeros(bsz, 1, words_feat_ori.shape[2]).float().cuda()], dim=1)
-        for b in range(bsz):
-            words_feat[b, words_len[b]+1] = self.pred_vec_q[b].cuda()
+        words_feat = self.word_fc(words_feat)
+        
+        rows = torch.arange(bsz, device=words_feat.device)
+        cls_idx = words_len.long() + 1
+        
+        words_feat[rows, cls_idx] = self.pred_vec_q
 
         words_pos = self.word_pos_encoder(words_feat)
 
@@ -380,7 +391,14 @@ class PPS(nn.Module):
             hneg_words_logit = self.fc_comp(hneg_h)
             hneg_words_logits[mask] = hneg_words_logit[:,:-2]
 
-        words_mask = words_mask[:,:-2]
+        positions = torch.arange(
+            words_id.size(1),
+            device=words_id.device
+        )
+        
+        words_mask = (
+            positions[None, :] < words_len[:, None]
+        ).to(dtype=words_mask.dtype)
 
         return {
             'neg_words_logits': neg_words_logits,
