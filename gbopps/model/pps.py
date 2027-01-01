@@ -160,15 +160,22 @@ class PPS(nn.Module):
 
         for neg_mask in self.neg_mask_list:
             if neg_mask == 'l_inv_gauss' or neg_mask == 'l_gauss':
-                enc_out[neg_mask], h[neg_mask] = self.trans_mask_generator[neg_mask](frames_feat, frames_mask_ori, words_feat + words_pos, words_mask, decoding=1)
-
+        
                 mask_centers[neg_mask] = dict()
                 mask_widths[neg_mask] = dict()
-
+        
                 for pos_mask in self.pos_mask_list:
-                    mask_param = torch.sigmoid(self.fc_mask[neg_mask][pos_mask](h[mask][:, -1])).view(bsz*self.num_props*self.num_neg_mask, 2)
+                    # Share generator features while keeping
+                    # a separate negative proposal head.
+                    shared_feat = h[pos_mask][:, -1]
+        
+                    mask_param = torch.sigmoid(
+                        self.fc_mask[neg_mask][pos_mask](shared_feat)
+                    ).reshape(bsz * self.num_props * self.num_neg_mask, 2)
+        
                     mask_center = mask_param[:, 0]
                     mask_width = mask_param[:, 1]
+        
                     mask_centers[neg_mask][pos_mask] = mask_center
                     mask_widths[neg_mask][pos_mask] = mask_width
 
@@ -241,17 +248,15 @@ class PPS(nn.Module):
         frames_mask = frames_mask_ori[:, keep_idx]
 
         words_feat = torch.cat([words_feat_ori, torch.zeros(bsz, 1, words_feat_ori.shape[2]).float().cuda()], dim=1)
-        words_feat = self.word_fc(words_feat)
-        
-        rows = torch.arange(bsz, device=words_feat.device)
-        cls_idx = words_len.long() + 1
-        
-        words_feat[rows, cls_idx] = self.pred_vec_q
 
         words_pos = self.word_pos_encoder(words_feat)
 
         words_feat = F.dropout(words_feat, self.dropout, self.training)
         words_feat = self.word_fc(words_feat)
+        
+        rows = torch.arange(bsz, device=words_feat.device)
+        cls_idx = words_len.to(device=words_feat.device, dtype=torch.long) + 1
+        words_feat[rows, cls_idx] = self.pred_vec_q.to(dtype=words_feat.dtype)
         words_mask = _generate_mask(words_feat, words_len + 1)
 
         words_feat, masked_words = self._mask_words(words_feat, words_len, weights=weights)
